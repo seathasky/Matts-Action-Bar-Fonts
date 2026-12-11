@@ -106,7 +106,7 @@ local function GetAllActionButtons()
     local bars = {
         "ActionButton", "MultiBarBottomLeftButton", "MultiBarBottomRightButton",
         "MultiBarRightButton", "MultiBarLeftButton", "MultiBar5Button", "MultiBar6Button",
-        "StanceButton", "PetActionButton", "PossessButton", "ExtraActionButton"
+        "MultiBar7Button", "StanceButton", "PetActionButton", "PossessButton", "ExtraActionButton"
     }
     
     for _, bar in ipairs(bars) do
@@ -127,74 +127,28 @@ local function AnchorFontString(fontString, point, relativeTo, relativePoint, xO
     fontString:SetPoint(point, relativeTo, relativePoint, xOfs or 0, yOfs or 0)
 end
 
-local function SetFontIfChanged(fontString, fontPath, fontSize, flags)
+local function SetOutlinedFontIfChanged(fontString, fontPath, fontSize)
     if not (fontString and fontString.SetFont) then return false end
     local requestedPath = (type(fontPath) == "string" and fontPath ~= "") and fontPath or DEFAULT_FONT_PATH
     local requestedSize = tonumber(fontSize) or 12
-    local requestedFlags = type(flags) == "string" and flags or ""
-    local appliedFlags = requestedFlags
-
-    local function EqualsIgnoreCase(a, b)
-        if type(a) ~= "string" or type(b) ~= "string" then
-            return false
-        end
-        return a:lower() == b:lower()
+    local currentPath, currentSize, currentFlags
+    if fontString.GetFont then
+        currentPath, currentSize, currentFlags = fontString:GetFont()
     end
 
-    local function IsAlreadyApplied()
-        if fontString._mabfFontPath ~= requestedPath or fontString._mabfFontSize ~= requestedSize or fontString._mabfFontFlags ~= requestedFlags then
-            return false
-        end
-        if type(fontString.GetFont) ~= "function" then
+    local function TrySet(path)
+        if type(currentPath) == "string" and currentPath:lower() == path:lower()
+            and tonumber(currentSize) == requestedSize and currentFlags == "OUTLINE" then
             return true
         end
-        local currentPath, currentSize, currentFlags = fontString:GetFont()
-        if type(currentPath) ~= "string" then
-            return false
-        end
-        if tonumber(currentSize) ~= requestedSize then
-            return false
-        end
-        if (currentFlags or "") ~= requestedFlags then
-            return false
-        end
-        return EqualsIgnoreCase(currentPath, requestedPath)
-    end
-
-    if IsAlreadyApplied() then
-        return true
-    end
-
-    local function TrySet(path, setFlags)
-        local ok, applied = pcall(fontString.SetFont, fontString, path, requestedSize, setFlags)
+        local ok, applied = pcall(fontString.SetFont, fontString, path, requestedSize, "OUTLINE")
         return ok and applied ~= false
     end
 
-    local applied = TrySet(requestedPath, requestedFlags)
-    if not applied and requestedFlags ~= "" then
-        appliedFlags = ""
-        applied = TrySet(requestedPath, "")
-    end
-    if not applied and requestedPath ~= DEFAULT_FONT_PATH then
-        appliedFlags = requestedFlags
-        applied = TrySet(DEFAULT_FONT_PATH, requestedFlags)
-        if not applied and requestedFlags ~= "" then
-            appliedFlags = ""
-            applied = TrySet(DEFAULT_FONT_PATH, "")
-        end
-        if applied then
-            requestedPath = DEFAULT_FONT_PATH
-        end
-    end
-
-    if not applied then
-        return false
-    end
-
-    fontString._mabfFontPath = requestedPath
-    fontString._mabfFontSize = requestedSize
-    fontString._mabfFontFlags = appliedFlags
-    return true
+    -- A missing or rejected custom font falls back to an outlined font.
+    return TrySet(requestedPath)
+        or (requestedPath ~= DEFAULT_FONT_PATH and TrySet(DEFAULT_FONT_PATH))
+        or TrySet("Fonts\\FRIZQT__.ttf")
 end
 
 local function SetFontSizeOnlyIfChanged(fontString, fontSize)
@@ -230,9 +184,9 @@ local function SyncHotKeyDisplay(source)
 
     local display = state.display
     if IsCustomFontsEnabled() then
-        local path, size, flags = source:GetFont()
-        if path then
-            display:SetFont(path, size, flags)
+        local path, size = source:GetFont()
+        if path and size then
+            SetOutlinedFontIfChanged(display, path, size)
         end
         display:SetTextColor(source:GetTextColor())
         display:SetShadowColor(source:GetShadowColor())
@@ -464,13 +418,14 @@ function MABF:ApplyFontSettings()
         local hotKeyFont = button.HotKey or button.bind
         if not hotKeyFont then return end
 
-        local fPath = fontPath
+        local customFontsEnabled = IsCustomFontsEnabled()
         local isPetButton = IsPetActionButton(button)
         local effectiveFontSize = isPetButton and (MattActionBarFontDB.petBarFontSize or MattActionBarFontDB.fontSize) or MattActionBarFontDB.fontSize
 
         if customFontsEnabled then
-            if not fPath then return end
-            SetFontIfChanged(hotKeyFont, fPath, effectiveFontSize, "OUTLINE")
+            local selectedPath = self:GetSelectedFontPath()
+            if not selectedPath then return end
+            SetOutlinedFontIfChanged(hotKeyFont, selectedPath, effectiveFontSize)
 
             local xOff, yOff = GetHotKeyOffsets(button)
             AnchorFontString(hotKeyFont, "TOPRIGHT", button, "TOPRIGHT", xOff, yOff)
@@ -527,7 +482,7 @@ function MABF:ApplyFontSettings()
                 ApplyHotKeyOverrides(button)
             else
                 if customFontsEnabled then
-                    SetFontIfChanged(fontString, fontPath, MattActionBarFontDB.fontSize * 0.5, "OUTLINE")
+                    SetOutlinedFontIfChanged(fontString, fontPath, MattActionBarFontDB.fontSize * 0.5)
                     fontString:SetTextColor(1, 1, 1, 1)
                     fontString:SetWidth(0)
                     fontString:SetHeight(0)
@@ -683,7 +638,7 @@ function MABF:UpdateMacroText()
             if not macroHidden then
                 if customFontsEnabled then
                     AnchorFontString(button.Name, "BOTTOM", button, "BOTTOM", 0, 2)
-                    SetFontIfChanged(button.Name, fontPath, MattActionBarFontDB.macroTextSize, "OUTLINE")
+                    SetOutlinedFontIfChanged(button.Name, fontPath, MattActionBarFontDB.macroTextSize)
                     local success, text = pcall(button.Name.GetText, button.Name)
                     if success and text and type(text) == "string" then
                         local formatted = FormatText(text)
@@ -712,7 +667,6 @@ function MABF:UpdatePetBarFontSettings()
         if not fontPath then return end
     end
     local fontSize = MattActionBarFontDB.petBarFontSize
-    local flags = "OUTLINE"
     
     if Dominos and Dominos.Frame then
         local foundPetBar = false
@@ -723,7 +677,7 @@ function MABF:UpdatePetBarFontSettings()
                     local hotKeyFont = button.HotKey or button.bind
                     if button and hotKeyFont then
                         if customFontsEnabled then
-                            SetFontIfChanged(hotKeyFont, fontPath, fontSize, flags)
+                            SetOutlinedFontIfChanged(hotKeyFont, fontPath, fontSize)
                             ApplyPetHotKeyVisualOverrides(button)
                         else
                             SetFontSizeOnlyIfChanged(hotKeyFont, fontSize)
@@ -738,7 +692,7 @@ function MABF:UpdatePetBarFontSettings()
                 local button = _G["PetActionButton" .. i]
                 if button and button.HotKey then
                     if customFontsEnabled then
-                        SetFontIfChanged(button.HotKey, fontPath, fontSize, flags)
+                        SetOutlinedFontIfChanged(button.HotKey, fontPath, fontSize)
                         ApplyPetHotKeyVisualOverrides(button)
                     else
                         SetFontSizeOnlyIfChanged(button.HotKey, fontSize)
@@ -751,7 +705,7 @@ function MABF:UpdatePetBarFontSettings()
             local button = _G["PetActionButton" .. i]
             if button and button.HotKey then
                 if customFontsEnabled then
-                    SetFontIfChanged(button.HotKey, fontPath, fontSize, flags)
+                    SetOutlinedFontIfChanged(button.HotKey, fontPath, fontSize)
                     ApplyPetHotKeyVisualOverrides(button)
                 else
                     SetFontSizeOnlyIfChanged(button.HotKey, fontSize)
@@ -855,7 +809,6 @@ function MABF:UpdateSpecificBars()
         fontPath = self:GetSelectedFontPath()
         if not fontPath then return end
     end
-    local flags = "OUTLINE"
     
     local allButtons = GetAllActionButtons()
     for _, button in ipairs(allButtons) do
@@ -863,7 +816,7 @@ function MABF:UpdateSpecificBars()
             local countText = button.Count or _G[(button:GetName() or "") .. "Count"]
             if countText then
                 if customFontsEnabled then
-                    SetFontIfChanged(countText, fontPath, MattActionBarFontDB.countFontSize, flags)
+                    SetOutlinedFontIfChanged(countText, fontPath, MattActionBarFontDB.countFontSize)
                 else
                     SetFontSizeOnlyIfChanged(countText, MattActionBarFontDB.countFontSize)
                 end

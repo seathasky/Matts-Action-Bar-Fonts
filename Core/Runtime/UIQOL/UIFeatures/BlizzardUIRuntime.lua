@@ -10,10 +10,12 @@ local foreverMicroMenuHooked = false
 local foreverBagsBarHooked = false
 local foreverRangeBarHooked = false
 local foreverRangeBarEvents
-local foreverWandAutoRepeatActive = false
+local foreverWandAutoRepeatActive -- nil when Shoot needs to be checked on the next swing
 local foreverRangeBarEnabled = false
 local foreverRangeBar
 local foreverRangeBarAlpha
+local WAND_SHOOT_SPELL_ID = 5019
+local RANGED_INVENTORY_SLOT = 18
 
 local function IsCtrlRightClickBypassActive()
     return IsControlKeyDown and IsControlKeyDown()
@@ -237,7 +239,7 @@ local function IsWandEquipped()
         return false
     end
 
-    local link = GetInventoryItemLink("player", 18)
+    local link = GetInventoryItemLink("player", RANGED_INVENTORY_SLOT)
     if not link then
         return false
     end
@@ -286,6 +288,13 @@ local function UpdateWandRangeBarLayout(frame)
     foreverRangeBar.TimeLabel:SetShown(GetRangeBarSetting(frame, "ShowTime", 1) == 1)
 end
 
+local function ClearWandSwing()
+    if foreverRangeBar then
+        foreverRangeBar.swingDuration = nil
+        foreverRangeBar.swingEndTime = nil
+    end
+end
+
 local function UpdateWandRangeBarVisibility()
     local frame = SwingTimerRangedFrame
     if not frame or not foreverRangeBar then
@@ -296,11 +305,16 @@ local function UpdateWandRangeBarVisibility()
     -- reaches HasRangedWeapon's comparison of secret attack-speed values.
     local alpha = GetRangeBarSetting(frame, "Opacity", foreverRangeBarAlpha * 100) / 100
     frame:SetAlpha(foreverRangeBarEnabled and not frame.isInEditMode and 0 or alpha)
-    local show = foreverRangeBarEnabled and foreverWandAutoRepeatActive and not frame.isInEditMode
-    if show then
-        UpdateWandRangeBarLayout(frame)
+    if foreverRangeBar.swingEndTime and foreverRangeBar.swingEndTime <= GetTime() then
+        foreverWandAutoRepeatActive = nil
+        ClearWandSwing()
     end
-    foreverRangeBar:SetShown(show)
+    if foreverRangeBarEnabled and not frame.isInEditMode and foreverRangeBar.swingEndTime then
+        UpdateWandRangeBarLayout(frame)
+        foreverRangeBar:Show()
+    else
+        foreverRangeBar:Hide()
+    end
 end
 
 local function CreateWandRangeBar()
@@ -338,30 +352,34 @@ local function CreateWandRangeBar()
     bar.TypeLabel = title
     local time = status:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     time:SetPoint("RIGHT", -10, 0)
-    time:SetText("0.0")
     bar.TimeLabel = time
-    bar:SetScript("OnHide", function(self)
-        self.swingDuration = nil
-        self.swingEndTime = nil
-        self.StatusBar:SetValue(0)
-        self.Pip:Hide()
-        self.TimeLabel:SetText("0.0")
-    end)
     bar:SetScript("OnUpdate", function(self)
-        if not self.swingDuration then return end
         local remaining = self.swingEndTime - GetTime()
         if remaining <= 0 then
-            self.swingDuration = nil
-            self.swingEndTime = nil
-            self.StatusBar:SetValue(0)
-            self.Pip:Hide()
-            self.TimeLabel:SetText("0.0")
-        else
-            self.StatusBar:SetValue(1 - remaining / self.swingDuration)
-            self.TimeLabel:SetFormattedText("%.1f", remaining)
+            UpdateWandRangeBarVisibility()
+            return
         end
+        self.StatusBar:SetValue(1 - remaining / self.swingDuration)
+        self.TimeLabel:SetFormattedText("%.1f", remaining)
     end)
     return bar
+end
+
+local function StartWandSwing(swingDuration, swingType)
+    if not foreverRangeBar or foreverWandAutoRepeatActive == false then return end
+    if issecretvalue and (issecretvalue(swingDuration) or issecretvalue(swingType)) then return end
+    local rangedType = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.Ranged or 2
+    if swingType ~= rangedType or type(swingDuration) ~= "number" or swingDuration <= 0 then return end
+    if not UnitExists("target") or not IsWandEquipped() then return end
+    -- Enabling mid-repeat or a gap between shots can leave us without a fresh start event.
+    if foreverWandAutoRepeatActive == nil and not C_Spell.IsAutoRepeatSpell(WAND_SHOOT_SPELL_ID) then return end
+
+    foreverRangeBar.swingDuration = swingDuration
+    foreverRangeBar.swingEndTime = GetTime() + swingDuration
+    foreverRangeBar.StatusBar:SetValue(0)
+    foreverRangeBar.Pip:Show()
+    foreverRangeBar.TimeLabel:SetFormattedText("%.1f", swingDuration)
+    UpdateWandRangeBarVisibility()
 end
 
 function MABF:ApplyRangeBarWandVisibility()
@@ -370,12 +388,13 @@ function MABF:ApplyRangeBarWandVisibility()
     end
 
     if not MattActionBarFontDB or not MattActionBarFontDB.showRangeBarOnlyWhileWandShooting then
-        foreverWandAutoRepeatActive = false
+        foreverWandAutoRepeatActive = nil
         if foreverRangeBarEvents then
             foreverRangeBarEvents:UnregisterAllEvents()
         end
         if foreverRangeBarEnabled then
             foreverRangeBarEnabled = false
+            ClearWandSwing()
             UpdateWandRangeBarVisibility()
         end
         return
@@ -383,39 +402,30 @@ function MABF:ApplyRangeBarWandVisibility()
 
     if not foreverRangeBarEvents then
         foreverRangeBarEvents = CreateFrame("Frame")
-        foreverRangeBarEvents:SetScript("OnEvent", function(_, event, ...)
-            local frame = SwingTimerRangedFrame
-            if not frame or not MattActionBarFontDB or not MattActionBarFontDB.showRangeBarOnlyWhileWandShooting then
+        foreverRangeBarEvents:SetScript("OnEvent", function(_, event, arg1, arg2)
+            if not MattActionBarFontDB or not MattActionBarFontDB.showRangeBarOnlyWhileWandShooting then
                 return
             end
-            if not foreverRangeBar then
+            if event == "PLAYER_EQUIPMENT_CHANGED" and arg1 ~= RANGED_INVENTORY_SLOT then return end
+            if not foreverRangeBar and SwingTimerRangedFrame then
                 MABF:ApplyRangeBarWandVisibility()
             end
 
             if event == "PLAYER_SWING" then
-                local swingDuration, swingType = ...
-                if issecretvalue and (issecretvalue(swingDuration) or issecretvalue(swingType)) then
-                    return
-                end
-                local rangedType = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.Ranged or 2
-                if swingType == rangedType and IsWandEquipped() and type(swingDuration) == "number" and swingDuration > 0 then
-                    foreverWandAutoRepeatActive = true
-                    UpdateWandRangeBarVisibility()
-                    foreverRangeBar.swingDuration = swingDuration
-                    foreverRangeBar.swingEndTime = GetTime() + swingDuration
-                    foreverRangeBar.StatusBar:SetValue(0)
-                    foreverRangeBar.Pip:Show()
-                    foreverRangeBar.TimeLabel:SetFormattedText("%.1f", swingDuration)
-                end
+                StartWandSwing(arg1, arg2)
             elseif event == "START_AUTOREPEAT_SPELL" then
-                foreverWandAutoRepeatActive = IsWandEquipped()
-                UpdateWandRangeBarVisibility()
-            elseif event == "STOP_AUTOREPEAT_SPELL" then
-                foreverWandAutoRepeatActive = false
+                foreverWandAutoRepeatActive = true
+            elseif event == "SPELLS_CHANGED" then
                 UpdateWandRangeBarVisibility()
             else
-                foreverWandAutoRepeatActive = false
-                MABF:ApplyRangeBarWandVisibility()
+                if event == "STOP_AUTOREPEAT_SPELL" or event == "PLAYER_DEAD" then
+                    foreverWandAutoRepeatActive = false
+                elseif event == "PLAYER_ENTERING_WORLD" or foreverWandAutoRepeatActive then
+                    -- Recheck Shoot after changing targets, weapons, or combat state.
+                    foreverWandAutoRepeatActive = nil
+                end
+                ClearWandSwing()
+                UpdateWandRangeBarVisibility()
             end
         end)
     end
@@ -424,6 +434,9 @@ function MABF:ApplyRangeBarWandVisibility()
     foreverRangeBarEvents:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
     foreverRangeBarEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
     foreverRangeBarEvents:RegisterEvent("SPELLS_CHANGED")
+    foreverRangeBarEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
+    foreverRangeBarEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+    foreverRangeBarEvents:RegisterEvent("PLAYER_DEAD")
     foreverRangeBarEvents:RegisterEvent("PLAYER_SWING")
 
     local frame = SwingTimerRangedFrame
@@ -450,7 +463,6 @@ function MABF:ApplyRangeBarWandVisibility()
     end
 
     foreverRangeBarEnabled = true
-    foreverWandAutoRepeatActive = false
     UpdateWandRangeBarVisibility()
 end
 
